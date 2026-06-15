@@ -105,7 +105,8 @@ First, ask the federation to give you a Bitcoin address. This is similar to how 
 $ fedimint-cli deposit-address
 
 {
-  "address": "bcrt1q..."
+  "address": "bcrt1q...",
+  "operation_id": "ab12cd34..."
 }
 ```
 
@@ -124,10 +125,10 @@ Replace `"bcrt1q..."` with the full address from the previous step.
 
 #### Step 3: Wait for the deposit to be processed
 
-The federation needs to see the Bitcoin transaction confirmed on the blockchain before it gives you ecash. This command waits until that happens:
+The federation needs to see the Bitcoin transaction confirmed on the blockchain before it gives you ecash. Use the `operation_id` from the `deposit-address` output above to wait for this:
 
 ```shell
-$ fedimint-cli await-deposit
+$ fedimint-cli await-deposit "ab12cd34..."
 ```
 
 Once it completes, run `fedimint-cli info` again — you should see your balance has increased!
@@ -137,11 +138,11 @@ Once it completes, run `fedimint-cli info` again — you should see your balance
 You can also go in the opposite direction: convert your ecash **back into Bitcoin** and send it to any Bitcoin address. Think of this like withdrawing cash from an ATM.
 
 ```shell
-$ fedimint-cli withdraw --address "bcrt1q..." --amount 10000sat
+$ fedimint-cli withdraw --address "bcrt1q..." --amount 100000
 ```
 
 > [!TIP]
-> The `--amount` flag uses **satoshis** (abbreviated as `sat`). One Bitcoin equals 100,000,000 satoshis. So `10000sat` is 0.0001 BTC — a tiny amount, perfect for testing.
+> The `--amount` flag uses **millisatoshis** (msat) by default, which is 1/1000th of a satoshi. So `100000` msat = 100 satoshis = 0.000001 BTC — a tiny amount, perfect for testing.
 
 ### Using the Gateway
 
