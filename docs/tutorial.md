@@ -21,6 +21,9 @@ just mprocs
 
 This uses a tool called [mprocs](https://github.com/pvolok/mprocs) to spawn working local federation, displays logs for all daemons involved, as well as a shell with some convenient aliases and environment variables already setup so you can start tinkering. Click the tabs on the left nav to inspect the different processes. You can see available keyboard commands on the bottom -- for example, when you select text you'll see a `c` command that can be used to copy the text. To quit, type `ctrl-a` then `q` then `y`.
 
+> [!TIP]
+> The `mprocs` environment automatically spins up the **Guardian Dashboard UI**, which is available at `http://localhost:8175`. You can find more information about the UI and the ceremony in the [Setting up Federations](./deploying.md) guide.
+
 ![screenshot of the federation running in mprocs](mprocs.png)
 
 ### Using the client
@@ -90,9 +93,63 @@ $ fedimint-cli reissue BgAAAAAAAAAgAAAAAAAAAAEAAAAAAAAAwdt...
 }
 ```
 
+### On-chain deposits and withdrawals
+
+So far we've been working with ecash notes that the setup script pre-loaded for us. But in the real world, a user would need to **deposit Bitcoin into the federation** first before they can get ecash. Let's walk through that process.
+
+#### Step 1: Generate a deposit address
+
+First, ask the federation to give you a Bitcoin address. This is similar to how a bank gives you an account number — you send Bitcoin to this address, and the federation will credit your account with ecash notes of equal value.
+
+```shell
+$ fedimint-cli deposit-address
+
+{
+  "address": "bcrt1q..."
+}
+```
+
+> [!NOTE]
+> The address starts with `bcrt1q` because we are running on Bitcoin's **regtest** (regression test) network — a local test network where the Bitcoin isn't real. This is perfect for experimenting without risking any real money.
+
+#### Step 2: Send Bitcoin to that address
+
+In our developer environment, `bitcoin-cli` is already set up and ready to use. Use it to send some test Bitcoin to the deposit address you just generated:
+
+```shell
+$ bitcoin-cli sendtoaddress "bcrt1q..." 0.01
+```
+
+Replace `"bcrt1q..."` with the full address from the previous step.
+
+#### Step 3: Wait for the deposit to be processed
+
+The federation needs to see the Bitcoin transaction confirmed on the blockchain before it gives you ecash. This command waits until that happens:
+
+```shell
+$ fedimint-cli await-deposit
+```
+
+Once it completes, run `fedimint-cli info` again — you should see your balance has increased!
+
+#### Step 4: Withdraw Bitcoin back out (optional)
+
+You can also go in the opposite direction: convert your ecash **back into Bitcoin** and send it to any Bitcoin address. Think of this like withdrawing cash from an ATM.
+
+```shell
+$ fedimint-cli withdraw --address "bcrt1q..." --amount 10000sat
+```
+
+> [!TIP]
+> The `--amount` flag uses **satoshis** (abbreviated as `sat`). One Bitcoin equals 100,000,000 satoshis. So `10000sat` is 0.0001 BTC — a tiny amount, perfect for testing.
+
 ### Using the Gateway
 
-The [lightning gateway](../gateway/fedimint-gateway-server) connects the federation to the lightning network. It contains a federation client that holds ecash notes just like `fedimint-cli`. The mprocs setup scripts also give it some ecash. To check its balance, we use the [`gateway-cli`](../gateway/fedimint-gateway-client) utility. In the mprocs environment there are 2 lightning gateways -- one for LDK and one for LND -- so we add `gateway-ldk` and `gateway-lnd` shell aliases which will run `gateway-cli` pointed at that gateway. To get the balance with the LDK gateway, run `gateway-ldk info`, copy the federation id and then:
+Up until now, everything we've done has been "on-chain" — meaning regular Bitcoin transactions. But Bitcoin also has a faster payment layer called the **Lightning Network**, which allows near-instant payments. The [lightning gateway](../gateway/fedimint-gateway-server) is the bridge between your federation and the Lightning Network.
+
+Think of the gateway like a currency exchange booth: it holds ecash notes (just like your client does) and swaps them for Lightning payments on your behalf.
+
+The mprocs setup has already created 2 lightning gateways for us — one using **LDK** and one using **LND** (these are different Lightning implementations). We can interact with them using the `gateway-ldk` and `gateway-lnd` shell aliases. Let's check the LDK gateway's balance. First, run `gateway-ldk info` to get the federation id, then:
 
 ```shell
 $ gateway-ldk balance --federation-id <FEDERATION-ID>
@@ -102,9 +159,9 @@ $ gateway-ldk balance --federation-id <FEDERATION-ID>
 }
 ```
 
-Mprocs has 3 lightning nodes running. LDK, which is running in a gateway, [Core Lightning](https://github.com/ElementsProject/lightning), and [LND](https://github.com/lightningnetwork/lnd). With these three nodes, you can simulate sending into and out of Fedimint via Lightning.
+Our test environment has 3 lightning nodes running: **LDK** (inside a gateway), [**Core Lightning**](https://github.com/ElementsProject/lightning), and [**LND**](https://github.com/lightningnetwork/lnd). With these three nodes, we can simulate real-world Lightning payments flowing into and out of the federation.
 
-To make an outgoing payment we generate a Lightning invoice from LND, our non-gateway lightning node:
+Let's try sending a payment **out** of the federation via Lightning. First, we need someone to pay — so we'll create a Lightning invoice using LND (which is our "external" lightning node, not connected to the federation):
 
 ```shell
 $ lncli addinvoice --amt_msat 100000
@@ -117,13 +174,23 @@ $ lncli addinvoice --amt_msat 100000
 }
 ```
 
-Pay the invoice by copying the `payment_request` field:
+Before we pay, let's note the gateway's current balance so we can see how it changes after the payment:
+
+```shell
+$ gateway-ldk balance --federation-id <FEDERATION-ID>
+
+{
+  30000000
+}
+```
+
+Now pay the invoice by copying the `payment_request` field from the output above:
 
 ```shell
 $ fedimint-cli ln-pay "lnbcrt1u1p3vdl3ds..."
 ```
 
-Confirm the invoice was paid, copy the `r_hash` field from the `lncli addinvoice` command above:
+Let's verify the payment went through. Copy the `r_hash` field from the `lncli addinvoice` output earlier and look it up:
 
 ```shell
 $ lncli lookupinvoice 1072fe19b3a53b3d778f6d5b0b...
@@ -135,7 +202,19 @@ $ lncli lookupinvoice 1072fe19b3a53b3d778f6d5b0b...
 }
 ```
 
-To receive a lightning payment inside use `fedimint-cli` to create an invoice:
+Now check the gateway's balance one more time:
+
+```shell
+$ gateway-ldk balance --federation-id <FEDERATION-ID>
+
+{
+  30100000
+}
+```
+
+Notice the balance went **up** from 30,000,000 to 30,100,000! Why? Because the gateway acted as the middleman: it took your ecash (increasing its own ecash balance) and used its own Lightning funds to pay the invoice on your behalf. This is how the gateway earns fees in the real world.
+
+Now let's try the opposite direction — **receiving** a Lightning payment into the federation. First, create a Lightning invoice using your Fedimint client:
 ```shell
 $ fedimint-cli ln-invoice --amount 1000
 
